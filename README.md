@@ -1,94 +1,130 @@
-# :coffee: Reliable File Transfer Peer to Peer with UDP
-Reliable File Transfer with UDP protocol.
+# :satellite: Transferência Confiável de Arquivos P2P sobre UDP
 
-## :mag: Requirements
-To run the code you need three virtual machines with the Linux operating system installed (the one used by us was Linux Mint 19) with an updated repository and gcc installed (command: sudo apt get install gcc). The network of each virtual machine must be configured in “bridge mode” and each one must have a different ipv4 and, if not, it must be manually configured (excluding the DHCP option to generate the ip automatically).
+Transferência de arquivos ponto a ponto sobre **UDP**, com uma camada de
+confiabilidade feita à mão (número de pacote, confirmação/ACK, checksum,
+retransmissão por timeout). A ideia lembra um torrent simplificado: um
+**servidor** funciona como "banco" que sabe qual **nó** possui cada arquivo, e os
+nós trocam os arquivos entre si.
 
-## :bell: Information
-The server.c file must be placed on the first virtual machine, in addition the banco.txt(the bank) file must also be placed on the same virtual machine.
-The cliente.c file must be placed on a second virtual machine.
-The cliente2.c file must be placed on a third virtual machine along with some text or video or image file for the transfer.
+## :jigsaw: Como funciona
 
-In banco.txt, the following information must be placed on each line:
-file_name.extension ip_where_is_the_file port
+Três programas:
 
-The bank is responsible for knowing the files of each node.
+- **`server`** — o banco. Recebe pedidos, consulta `banco.txt` (que lista
+  `arquivo ip porta` por linha) e diz ao cliente qual nó tem o arquivo, avisando
+  esse nó para enviá-lo.
+- **`cliente2`** — um nó que **hospeda** arquivos e os **envia** sob demanda.
+- **`cliente`** — quem **pede** e **recebe** um arquivo.
 
-The gif.gif, video.mp4, planeta.jpg, mickey.png and aa.txt files can be used as a transfer test by the cliente2.
+Fluxo resumido:
 
-## :pencil2: Change
-The files and the ip must be changed in banco.txt if necessary.
-The IP_SERVER in #define at cliente2.c must be changed to the ip of the virtual machine that has the server.c
-The IP_LOCAL in #define at cliente.c must changed to the ip of the virtual machine that is with the cliente.c
+```
+cliente --("arquivo ip porta")-->  server
+server  --("ACK ip_no porta_no")-> cliente
+server  --("REQ ip porta arquivo")-> cliente2 (nó dono)
+cliente2 --(pacotes DAT + dados)--> cliente   (stop-and-wait)
+cliente  --("ACK n" / "NGC n")----> cliente2
+cliente2 --("AC2 arquivo ip porta")-> server  (registra novo dono)
+```
 
-## :microscope: To compile
-To compile, open a terminal in the files folder and use the command:
+Cada pacote de dados tem 1024 bytes: os primeiros 50 são o cabeçalho
+(`DAT <num> <len> <checksum>`) e o restante são os dados. O fim é sinalizado por
+um pacote `FIM <num>`.
 
-> gcc filename.c -o executable_name
+## :hammer_and_wrench: Compilar
 
-## :bicyclist: Run
-To run server.c and cliente2.c you must open a terminal in the folder that have the archives.c already compiled(in the respective virtual machine of the .c) and use the command:
+Requer **gcc** e **make** (Linux).
 
-> ./executable_name
+```sh
+make              # build normal (com -Wall -Wextra -Werror)
+make SAN=1        # build com AddressSanitizer + UBSan (para testes)
+make clean
+```
 
-To run cliente.c you must open a terminal in the folder that have the archives.c already compiled(in the respective virtual machine of the .c) and use the command:
+## :rocket: Rodar
 
-> ./executable_name ip_server filename.extension
+### Em três máquinas (uso original)
 
-## :eyeglasses: Explanation of .c
-**server.c:** it is a file used by the server to send responses to clients, it manages who is going to send the file to whoever is requesting it and saves information in banco.txt of the files that the nodes have.
+1. Coloque `server` e o `banco.txt` na máquina 1.
+2. Coloque `cliente2` e os arquivos a compartilhar na máquina 2 (ajuste o
+   `banco.txt` com o IP e porta dessa máquina).
+3. Coloque `cliente` na máquina 3.
 
-**cliente.c:** is a file used for the client that will request a file from the server, it requests and waits for a response and a probable sending of the file by another node.
+```sh
+# máquina 1
+./server                         # porta padrão 1500
 
-**cliente2.c:** is a file used to wait for the server's request to send a file to some node, so it waits for the communication with the server and then connects to a node that requested a file and sends it.
+# máquina 2 (nó que tem o arquivo)
+./cliente2 <ip_do_servidor>      # escuta na porta 1500
 
-**Note:** the program has a package number, acknowledgment, checksum and data timer to guarantee the delivery of the packages and the formation of the file in UDP (sock_dgram).
-If you have some questions or suggestions, or found an error, please contact me. Thanks.
+# máquina 3 (quem quer baixar)
+./cliente <ip_do_servidor> <arquivo> [porta_escuta] [ip_escuta]
+```
 
--------------------------------------------------------------------------------------------------------
-**PT-BR**
-# Transferência Confiável de Arquivos Ponto a Ponto com UDP
+### Em uma única máquina (loopback, para testar)
 
-## :mag: Requisitos
-Para executar o código precisa de três máquinas virtuais com o sistema operacional Linux instalado(o utilizado por nós foi o Linux Mint 19) com repositório atualizado e gcc instalado(comando: sudo apt get install gcc). A rede de cada máquina virtual deve ser configurada para em “modo bridge” e cada um deve ter um ipv4 diferente e caso não tenha deve ser configurado manualmente(tirando a opção do DHCP gerar o ip automaticamente).
+Como as portas agora são configuráveis, dá para rodar tudo em `127.0.0.1`:
 
-## :bell: Informações
-O arquivo server.c deve ser colocado na primeira máquina virtual, além disso o arquivo banco.txt também deve ser colocado na mesma máquina virtual.
-O arquivo cliente.c deve ser colocado em uma segunda máquina virtual.
-O arquivo cliente2.c deve ser colocado em uma terceira máquina virtual junto com algum arquivo de texto ou vídeo ou imagem para a transferência.
+```sh
+echo "meuarquivo.bin 127.0.0.1 1501" > banco.txt
+./server 1500 &
+./cliente2 127.0.0.1 1501 &            # nó escuta na 1501
+mkdir -p recebidos && cd recebidos
+../cliente 127.0.0.1 meuarquivo.bin 1502 127.0.0.1
+```
 
-No banco.txt deve ser colocado em cada linha as seguintes informações:
-nome_do_arquivo.extensão ip_onde_está_o_arquivo porta
+> Rode o `cliente` em uma pasta diferente da do arquivo original para não
+> sobrescrevê-lo.
 
-O banco é responsável por saber os arquivos de cada nó.
+## :shield: Segurança e confiabilidade (o que foi corrigido)
 
-Os arquivos gif.gif, video.mp4, planeta.jpg, mickey.png e aa.txt podem ser usados como teste de transferência pelo cliente2.
+Esta versão corrigiu uma série de problemas da implementação original:
 
-## :pencil2: Alterar
-Deve ser alterado no banco.txt os arquivos e o ip caso seja necessário.
-Deve ser alterado o IP_SERVER no #define do cliente2.c para o ip da máquina virtual que estiver com o server.c
-Deve ser alterado o IP_LOCAL do #define do cliente.c para o ip da máquina virtual que estiver com o cliente.c
+- **Estouros de buffer (CWE-120/787):** buffers de IP/porta/nome agora têm o
+  tamanho certo; toda cópia e leitura é limitada (`snprintf`, `%Ns` no `fscanf`,
+  validação de tamanho antes de copiar).
+- **Timeout real (CWE-835):** o `recvfrom` usa `SO_RCVTIMEO` e há retransmissão
+  com limite de tentativas — perder um pacote não trava mais o programa.
+- **Leitura de arquivo/banco:** o controle de fim usa o retorno de
+  `fread`/`fscanf` em vez de `feof` (que processava o último registro duas vezes).
+- **Envio com tamanho correto:** acabou o `sizeof(buf)+1` que lia/enviava 1 byte
+  além do buffer.
+- **Sem busy-wait:** o temporizador usa `nanosleep` (tempo real) em vez de
+  `clock()` em laço a 100% de CPU.
+- **Checksum determinístico** (soma 32 bits em hexadecimal, sem bytes nulos).
+- **`inet_pton`** no lugar do obsoleto `gethostbyname`.
+- **Estado por mensagem:** o registro do novo dono vai no próprio `AC2`, sem
+  depender de variáveis globais compartilhadas entre requisições.
 
-## :microscope: Compilar
-Para compilar deve abrir um terminal na pasta dos arquivos e utilizar o comando:
+## :microscope: SAST e DAST (CI)
 
-> gcc nome_arquivo.c -o nome_executavel
+O pipeline (`.github/workflows/ci.yml`) roda a cada push/PR:
 
-## :bicyclist: Executar
-Para executar o server.c e o cliente2.c deve abrir um terminal na pasta dos arquivos(já compilados) e em suas respectivas máquinas virtuais e utilizar o comando:
+- **Build + cppcheck** — compila com `-Werror` (qualquer warning quebra o build)
+  e roda análise estática com cppcheck.
+- **SAST (Semgrep)** — regras locais de C em `.semgrep.yml` (padrões inseguros:
+  `gets`, `strcpy`, `sprintf`, `scanf` sem largura, `system`, etc.) mais as
+  regras públicas `p/c` (informativas).
+- **DAST** — compila com **AddressSanitizer + UBSan** e executa uma transferência
+  real em loopback (`tests/run_transfer.sh`); o build falha se algum sanitizer
+  detectar erro de memória ou se o arquivo recebido diferir do original.
 
-> ./nome_executavel
+Para rodar o DAST localmente:
 
-Para executar o cliente.c deve abrir um terminal na pasta dos arquivos(já compilados) e em sua respectiva máquina virtual e utilizar o comando:
+```sh
+bash tests/run_transfer.sh
+```
 
-> ./nome_executavel ip_do_server nome_do_arquivo.extensão
+## :open_file_folder: Estrutura
 
-## :eyeglasses: Explicação dos .c
-**server.c:** é um arquivo utilizado pelo servidor para enviar respostas aos clientes, ele que administra quem vai enviar o arquivo para quem está requisitando e salva informações no banco.txt dos arquivos que os nós possuem.
-
-**cliente.c:** é um arquivo utilizado para o cliente que irá requisitar algum arquivo ao server, ele requisita e espera uma resposta e um provável envio do arquivo por parte de um outro nó.
-
-**cliente2.c:** é um arquivo utilizado para esperar a solicitação do server para o envio de algum arquivo para algum nó, ou seja, ele espera a comunicação com o servidor e depois se conecta a um nó que requisitou um arquivo e o envia.
-
-**Obs.:** o programa apresenta número de pacote, reconhecimento, checksum e temporizador de dados para garantir a entrega dos pacotes e a formação do arquivo em UDP(sock_dgram).
-Se você tiver alguma dúvida ou sugestão ou encontrar algum erro, contate-me porfavor. Obrigado.
+```
+server.c        # o banco
+cliente.c       # recebe um arquivo
+cliente2.c      # envia um arquivo
+common.h        # utilidades seguras (endereço, timeout, checksum)
+Makefile
+banco.txt       # exemplo de banco (arquivo ip porta)
+tests/run_transfer.sh   # teste de transferência (DAST)
+.semgrep.yml    # regras de SAST
+.github/workflows/ci.yml
+```
