@@ -1,0 +1,9 @@
+# binários compilados
+/server
+/cliente
+/cliente2
+*.o
+
+# artefatos de teste
+.ci_*
+test_ci.bin
