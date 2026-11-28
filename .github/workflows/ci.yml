@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-sast:
+    name: Build + cppcheck (SAST)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Compilar (falha em qualquer warning)
+        run: make
+      - name: Instalar cppcheck
+        run: sudo apt-get update && sudo apt-get install -y cppcheck
+      - name: cppcheck (SAST)
+        run: cppcheck --enable=warning,performance,portability --error-exitcode=1 --suppress=missingIncludeSystem server.c cliente.c cliente2.c common.h
+
+  sast-semgrep:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Instalar Semgrep
+        run: pipx install semgrep
+      - name: Regras locais (bloqueantes)
+        run: semgrep --config .semgrep.yml --error .
+      - name: Regras da registry para C (informativo)
+        run: semgrep --config p/c .
+        continue-on-error: true
+
+  dast:
+    name: DAST (sanitizers + e2e)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Rodar transferencia sob sanitizers
+        run: bash tests/run_transfer.sh
