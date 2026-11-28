@@ -1,0 +1,51 @@
+# Regras de SAST (Semgrep) para C — padrões inseguros comuns (CWEs de buffer,
+# injeção de comando, etc.). Rode com: semgrep --config .semgrep.yml .
+rules:
+  - id: uso-de-gets
+    languages: [c]
+    severity: ERROR
+    message: "gets() não tem limite de tamanho e causa buffer overflow (CWE-242). Use fgets()."
+    patterns:
+      - pattern: gets(...)
+
+  - id: strcpy-sem-limite
+    languages: [c]
+    severity: WARNING
+    message: "strcpy() pode estourar o destino (CWE-120). Prefira snprintf() ou cópia com tamanho."
+    patterns:
+      - pattern: strcpy(...)
+
+  - id: strcat-sem-limite
+    languages: [c]
+    severity: WARNING
+    message: "strcat() pode estourar o destino (CWE-120). Prefira snprintf()."
+    patterns:
+      - pattern: strcat(...)
+
+  - id: sprintf-sem-limite
+    languages: [c]
+    severity: WARNING
+    message: "sprintf() não limita o tamanho do destino (CWE-120). Use snprintf()."
+    patterns:
+      - pattern: sprintf(...)
+
+  - id: scanf-sem-largura
+    languages: [c]
+    severity: WARNING
+    message: "fscanf/scanf com %s sem largura máxima pode estourar o buffer (CWE-120). Use %Ns."
+    patterns:
+      - pattern-regex: '\bf?scanf\s*\([^)]*%s'
+
+  - id: system-com-entrada
+    languages: [c]
+    severity: ERROR
+    message: "system() pode permitir injeção de comando (CWE-78). Evite ou valide a entrada."
+    patterns:
+      - pattern: system(...)
+
+  - id: gethostbyname-obsoleto
+    languages: [c]
+    severity: INFO
+    message: "gethostbyname() é obsoleto e não-reentrante. Prefira inet_pton()/getaddrinfo()."
+    patterns:
+      - pattern: gethostbyname(...)
