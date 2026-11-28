@@ -105,14 +105,17 @@ O pipeline (`.github/workflows/ci.yml`) roda a cada push/PR:
 - **SAST (Semgrep)** — regras locais de C em `.semgrep.yml` (padrões inseguros:
   `gets`, `strcpy`, `sprintf`, `scanf` sem largura, `system`, etc.) mais as
   regras públicas `p/c` (informativas).
-- **DAST** — compila com **AddressSanitizer + UBSan** e executa uma transferência
-  real em loopback (`tests/run_transfer.sh`); o build falha se algum sanitizer
-  detectar erro de memória ou se o arquivo recebido diferir do original.
+- **DAST (sanitizers)** — compila com **AddressSanitizer + UBSan** e executa uma
+  transferência real em loopback (`tests/run_transfer.sh`); falha se algum
+  sanitizer detectar erro de memória ou se o arquivo recebido diferir.
+- **DAST (Valgrind)** — a mesma transferência rodando sob o **Valgrind/Memcheck**
+  (`tests/run_valgrind.sh`); falha em leitura/escrita inválida ou vazamento.
 
-Para rodar o DAST localmente:
+Para rodar os testes dinâmicos localmente:
 
 ```sh
-bash tests/run_transfer.sh
+bash tests/run_transfer.sh    # AddressSanitizer + UBSan
+bash tests/run_valgrind.sh    # Valgrind (precisa do valgrind instalado)
 ```
 
 ## :open_file_folder: Estrutura
@@ -124,7 +127,8 @@ cliente2.c      # envia um arquivo
 common.h        # utilidades seguras (endereço, timeout, checksum)
 Makefile
 banco.txt       # exemplo de banco (arquivo ip porta)
-tests/run_transfer.sh   # teste de transferência (DAST)
+tests/run_transfer.sh   # teste de transferência (DAST — sanitizers)
+tests/run_valgrind.sh   # teste de transferência (DAST — valgrind)
 .semgrep.yml    # regras de SAST
 .github/workflows/ci.yml
 ```
