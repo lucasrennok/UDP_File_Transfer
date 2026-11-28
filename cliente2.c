@@ -1,271 +1,163 @@
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <netdb.h>
+/*
+ * cliente2.c — nó que HOSPEDA arquivos e os envia a quem pede.
+ *
+ * Espera um "REQ <ip_cliente> <porta_cliente> <arquivo>" do servidor e então
+ * envia o arquivo em pacotes (stop-and-wait: envia um pacote, espera o ACK,
+ * retransmite em caso de timeout ou NGC).
+ *
+ * Pacote de dados: primeiros LIMITE_DADOS bytes = "DAT <num> <len> <checksum>"
+ *                  (preenchido com espaços); os dados vêm a partir do byte 50.
+ * Pacote final:    "FIM <num>".
+ *
+ * Uso: ./cliente2 <ip_servidor> [porta_escuta]   (porta padrão: 1500)
+ */
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h> 
 #include <string.h>
-#include <stdbool.h>
-#include <time.h>
+#include <unistd.h>
+#include "common.h"
 
-#define SERVER_PORT 1500            //porta do servidor(padronizada)
-#define IP_SERVER "192.168.1.10"    //ipv4 do servidor(PODE SER ALTERADO)
-#define MAX_MSG 1024                //tamanho max do buffer
-#define TEMPO_PADRAO 1              //tempo padrão do temporizador
-#define LIMITE_DADOS 50             //índice que possui o início dos dados
-
-//variáveis globais
-int socket_cliente2, flag=0;
-char mensagem[MAX_MSG]="";
-
-/* protótipos das funções */
-void inicializar_sockaddr_in(struct sockaddr_in *estrutura, int port);
-void inicializar_host(struct sockaddr_in *estrutura, char* ip, int port);
-void temporizador_de_dados(float tempo_aceitavel);
-int digitos_numero(int num);
-int retorne_quantidade(char* mensagem, int num);
-
-/* inicio main */
 int main(int argc, char *argv[]) {
-
-  int socket_cliente2, bind_cliente2;
-  struct sockaddr_in cliente2, cliente, server;
-  
-  /* criação do socket do cliente2 */
-  socket_cliente2 = socket(AF_INET, SOCK_DGRAM, 0);
-  if(socket_cliente2<0){
-    printf("%s: Problema no socket\n", argv[0]);
-    exit(1);
-  }
-
-  //inicializa estrutura sockaddr do cliente2
-  inicializar_sockaddr_in(&cliente2, SERVER_PORT);
-
-  /* criação do bind do cliente2 */
-  bind_cliente2 = bind(socket_cliente2, (struct sockaddr *)&cliente2, sizeof(cliente2));
-  if(bind_cliente2<0){
-    printf("%s: Problema no bind\n", argv[0]);
-    exit(1);
-  }
-
-  printf("Esperando requisicao...\n");
-
-  int recebido = -1;
-  char ip_cliente[15]="", porta_cliente[5]="", arquivo_cliente[30]="";
-  int porta_cliente_int;
-
-  //inicializa o host do servidor
-  printf("%s: Configurando servidor chefe...\n", argv[0]);
-  inicializar_host(&server, IP_SERVER, SERVER_PORT);
-
-  int tam_server = sizeof(server);
-
-  //espera requisições
-  while(1){
-      memset(mensagem,0x0,MAX_MSG);
-      memset(ip_cliente,0x0,15);
-      memset(porta_cliente,0x0,5);
-      memset(arquivo_cliente,0x0,30);
-      //espera receber alguma mensagem do servidor
-      while((recebido = recvfrom(socket_cliente2, mensagem, MAX_MSG, 0, (struct sockaddr *) &server, &tam_server))<0){
-        temporizador_de_dados(TEMPO_PADRAO);
-      }
-
-      printf("Server: %s\n",mensagem);
-
-      //se a mensagem for uma requisição
-      if(strncmp(mensagem, "REQ",3)==0){
-            //armazena ip, porta, nome do arquivo
-            int tam_ip = retorne_quantidade(mensagem,2);
-            int tam_porta = retorne_quantidade(mensagem,3);
-            int tam_arquivo = retorne_quantidade(mensagem,4);
-            memcpy(ip_cliente,&mensagem[4],tam_ip);
-            memcpy(porta_cliente,&mensagem[4+tam_ip+1],tam_porta);
-            memcpy(arquivo_cliente,&mensagem[4+tam_ip+1+tam_porta+1],tam_arquivo);
-            porta_cliente_int = atoi(porta_cliente);
-
-            //inicializa/configura host do cliente
-            printf("%s: Configurando cliente para o envio...\n", argv[0]);
-            inicializar_host(&cliente,ip_cliente,porta_cliente_int);
-            
-            //envia resposta de confirmação pro server
-            while((bind_cliente2 = sendto(socket_cliente2, "AC2", 4, 0, 
-		        (struct sockaddr *) &server, sizeof(server)))<0){
-                temporizador_de_dados(TEMPO_PADRAO);        
-            }
-
-            printf("Para Server: AC2\n");
-        }
-
-      //inicializa o checksum e abre arquivo 
-      char mensagem_envio[MAX_MSG]="", checksum[11]="0000000000";
-      FILE* arquivo = fopen(arquivo_cliente, "rb");
-      int num_pacote=0, termino=0, espaco_cabecalho = 0;
-
-      //envio de dados enquanto não for o final do arquivo
-      while(!feof(arquivo)){
-        memset(checksum,0x0,11);
-
-        //tamanho do cabeçalho
-        espaco_cabecalho = 4+digitos_numero(num_pacote)+1+digitos_numero(termino)+1+sizeof(checksum)-1+1;
-        
-        strcpy(checksum, "0000000000");
-        
-        printf("Pacote num: %d | cabecalho: %d\n", num_pacote, espaco_cabecalho);
-
-        //gera correção de espaços para manter dados na posição LIMITE_DADOS
-        char correcao[LIMITE_DADOS]="";
-        while(espaco_cabecalho<LIMITE_DADOS){
-            strcat(correcao, " ");
-            espaco_cabecalho++;
-        }
-        
-        //cria cabeçalho
-        sprintf(mensagem_envio, "REQ %d %d %s %s", num_pacote, termino, checksum, correcao);
-
-        //se não deu problema no envio, então leia mais dados do arquivo
-        if(flag==0){
-            fread(&mensagem_envio[LIMITE_DADOS], 1, MAX_MSG-(LIMITE_DADOS-1), arquivo);
-        }
-        flag=0;
-        
-        //gera checksum
-        int j=0, i=0;
-        for(i=LIMITE_DADOS;i<MAX_MSG; i++){            
-            if(j>=10){
-                j=0;            
-            }
-            checksum[j]+=mensagem_envio[i];
-            j++;
-        }    
-
-        //passa o checksum pro espaço no cabeçalho
-        memcpy(&mensagem_envio[4+digitos_numero(num_pacote)+1+1+1],checksum,10);
-
-        memset(correcao,0x0,LIMITE_DADOS);
-
-        //envia pacote para o cliente
-        while((bind_cliente2 = sendto(socket_cliente2, mensagem_envio, sizeof(mensagem_envio)+1, 0,(struct sockaddr *)&cliente, sizeof(cliente)))<0){
-            temporizador_de_dados(TEMPO_PADRAO);
-        }
-
-        //reseta mensagem
-        memset(mensagem, 0x0, MAX_MSG);
-
-        int tam_cliente = sizeof(cliente);
-
-        //espera receber resposta do cliente
-        while((recebido = recvfrom(socket_cliente2, mensagem, MAX_MSG, 0, (struct sockaddr *) &cliente, &tam_cliente))<0){
-            temporizador_de_dados(TEMPO_PADRAO);
-        }
-
-        //se a resposta for uma confirmação, vai pro próximo pacote
-        if(strncmp("ACK",mensagem,3)==0){
-            num_pacote++;
-            memset(mensagem_envio,0x0,MAX_MSG);
-        }//senão se de erro, ele mantém os dados desse pacote para reenviar
-        else if(strncmp("NGC",mensagem, 3)==0){
-            //pega num pacote com problema  
-            char numQualquer[MAX_MSG];
-            memcpy(numQualquer, &mensagem[4], sizeof(mensagem)-4);
-            num_pacote = atoi(numQualquer); 
-            memset(numQualquer,0x0,MAX_MSG);
-            flag=1; 
-        }
-
-        printf("Cliente: %s\n",mensagem);
-
-      }
-      fclose(arquivo); //fecha arquivo(já enviado)
-    printf("%s: FINALIZADO ENVIO DO ARQUIVO\n", argv[0]);
-    memset(mensagem_envio, 0x0, MAX_MSG);
-
-      //envia pacote de término(sem dados)
-      sprintf(mensagem_envio, "REQ %d %d", num_pacote, termino+1);
-
-      while((bind_cliente2 = sendto(socket_cliente2, mensagem_envio, strlen(mensagem_envio)+1, 0,
-      (struct sockaddr *)&cliente, sizeof(cliente)))<0){
-          temporizador_de_dados(TEMPO_PADRAO);
-      }
-
-    //espera nova requisição
-     printf("\nEsperando requisicao...\n");
-  }
-  return 0;
-}
-/* fim main */
-
-/* função para inicializar/configurar a estrutura sockaddr */
-void inicializar_sockaddr_in(struct sockaddr_in *estrutura, int port){
-  estrutura->sin_family = AF_INET;
-  estrutura->sin_addr.s_addr = htonl(INADDR_ANY);
-  estrutura->sin_port = htons(port);
-}
-
-/* função usada para inicializar/configurar a estrutura pelo ip */
-void inicializar_host(struct sockaddr_in *estrutura, char* ip, int port){
-  struct hostent *host;
-  host = gethostbyname(ip);
-
-  //caso o host não seja encontrado: finaliza o programa
-  if(host==NULL) {
-    printf("-> Host desconhecido '%s' \n", ip);
-    exit(1);
-  }
-
-  estrutura->sin_family = host->h_addrtype;
-  memcpy((char *) &estrutura->sin_addr.s_addr, 
-	 host->h_addr_list[0], host->h_length);
-  estrutura->sin_port = htons(port);
-  
-  printf("-> Configurando host '%s' (IP : %s) \n", host->h_name,
-	 inet_ntoa(*(struct in_addr *)host->h_addr_list[0]));
-}
-
-/* função de delay que é o temporizador */
-void temporizador_de_dados(float tempo_aceitavel){
-  float t1=0, t2=0;
-  t1 = (float)clock()/(float)CLOCKS_PER_SEC;
-
-  //espera até se passar o tempo aceitável(em segundos)
-  while ( (t2-t1) < (tempo_aceitavel) ) {
-      t2 = (float)clock()/(float)CLOCKS_PER_SEC;
-  }
-   return;
-}
-
-/* função que retorna a quantidade de dígitos de um inteiro */
-int digitos_numero(int num){
-  int contador = 0;
-  //faça enquanto num!=0
-  do{
-    //acrescenta 1 ao contador e divide o número por 10
-    contador++;
-    num/=10;
-  }while(num!=0);
-  return contador;
-}
-
-/* essa função verifica algum(a) parametro/palavra no buffer ''mensagem'' e retorna o tamanho */
-int retorne_quantidade(char* mensagem, int num){
-    //contador
-    int quantidade=0;
-
-    //enquanto o tamanho da mensagem > 1
-    for(int i=0; i<strlen(mensagem);i++){
-        //se encontrar alum espaço
-        if(mensagem[i]==' '){
-            num--;
-            //se num==0, então sai do loop
-            if(num==0)
-            break;
-            //caso não seja o parametro certo, zera o contador
-            quantidade=0;        
-        }//senão for espaço, então soma 1 no contador
-        else if(mensagem[i]!=' ')
-            quantidade++;
+    if (argc < 2) {
+        fprintf(stderr, "Uso: %s <ip_servidor> [porta_escuta]\n", argv[0]);
+        return 1;
     }
-    return quantidade;
+    const char *ip_servidor = argv[1];
+    int porta_escuta = (argc >= 3) ? atoi(argv[2]) : SERVER_PORT;
+
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock < 0) {
+        perror("socket");
+        return 1;
+    }
+
+    struct sockaddr_in local;
+    montar_endereco(&local, NULL, porta_escuta);
+    if (bind(sock, (struct sockaddr *)&local, sizeof(local)) < 0) {
+        perror("bind");
+        close(sock);
+        return 1;
+    }
+
+    struct sockaddr_in servidor;
+    if (montar_endereco(&servidor, ip_servidor, SERVER_PORT) != 0) {
+        fprintf(stderr, "IP de servidor inválido: %s\n", ip_servidor);
+        close(sock);
+        return 1;
+    }
+
+    printf("Nó escutando na porta %d. Aguardando requisição...\n", porta_escuta);
+
+    char mensagem[MAX_MSG];
+    while (1) {
+        /* ---- espera um REQ do servidor (bloqueante, sem timeout) ---- */
+        memset(mensagem, 0, sizeof(mensagem));
+        struct sockaddr_in de;
+        socklen_t tam = sizeof(de);
+        ssize_t n = recvfrom(sock, mensagem, MAX_MSG - 1, 0,
+                             (struct sockaddr *)&de, &tam);
+        if (n < 0) continue;
+        mensagem[n] = '\0';
+
+        if (strncmp(mensagem, "REQ", 3) != 0) continue;
+
+        char ip_cliente[MAX_IP], porta_cliente[MAX_PORTA], arquivo[MAX_NOME];
+        if (sscanf(mensagem, "REQ %15s %5s %255s", ip_cliente, porta_cliente, arquivo) != 3) {
+            printf("REQ mal formado, ignorado.\n");
+            continue;
+        }
+        printf("Requisição: enviar '%s' para %s:%s\n", arquivo, ip_cliente, porta_cliente);
+
+        struct sockaddr_in cliente;
+        if (montar_endereco(&cliente, ip_cliente, atoi(porta_cliente)) != 0) {
+            printf("IP de cliente inválido.\n");
+            continue;
+        }
+
+        FILE *fp = fopen(arquivo, "rb");
+        if (!fp) {
+            perror(arquivo);
+            continue;
+        }
+
+        /* confirma ao servidor (AC2) que vai atender — registra novo dono */
+        char ac2[MAX_MSG];
+        int aclen = snprintf(ac2, sizeof(ac2), "AC2 %s %s %s",
+                             arquivo, ip_cliente, porta_cliente);
+        sendto(sock, ac2, (size_t)aclen + 1, 0,
+               (struct sockaddr *)&servidor, sizeof(servidor));
+
+        definir_timeout_recv(sock, 2);
+
+        int num = 0, ok = 1;
+        char dados[DADOS_POR_PACOTE];
+        for (;;) {
+            size_t len = fread(dados, 1, sizeof(dados), fp);
+            if (len == 0) break; /* fim do arquivo (usa retorno, não feof) */
+
+            /* monta o pacote: header (50 bytes) + dados */
+            char pacote[MAX_MSG];
+            memset(pacote, ' ', LIMITE_DADOS);
+            char checksum[9];
+            calcular_checksum(dados, (int)len, checksum, sizeof(checksum));
+            char header[LIMITE_DADOS];
+            int hlen = snprintf(header, sizeof(header), "DAT %d %d %s",
+                                num, (int)len, checksum);
+            memcpy(pacote, header, (size_t)hlen);
+            memcpy(pacote + LIMITE_DADOS, dados, len);
+
+            /* stop-and-wait com retransmissão */
+            int entregue = 0;
+            for (int tentativa = 0; tentativa < MAX_RETRIES && !entregue; tentativa++) {
+                sendto(sock, pacote, MAX_MSG, 0,
+                       (struct sockaddr *)&cliente, sizeof(cliente));
+
+                char resp[MAX_MSG];
+                struct sockaddr_in rde;
+                socklen_t rtam = sizeof(rde);
+                ssize_t rn = recvfrom(sock, resp, MAX_MSG - 1, 0,
+                                     (struct sockaddr *)&rde, &rtam);
+                if (rn < 0) continue; /* timeout -> retransmite */
+                resp[rn] = '\0';
+
+                int ack_num = -1;
+                if (sscanf(resp, "ACK %d", &ack_num) == 1 && ack_num == num) {
+                    entregue = 1;
+                }
+                /* "NGC <num>" ou ACK fora de ordem -> apenas reenvia */
+            }
+
+            if (!entregue) {
+                printf("Falha ao entregar o pacote %d após %d tentativas.\n",
+                       num, MAX_RETRIES);
+                ok = 0;
+                break;
+            }
+            num++;
+        }
+        fclose(fp);
+
+        /* pacote final */
+        if (ok) {
+            char fim[MAX_MSG];
+            int flen = snprintf(fim, sizeof(fim), "FIM %d", num);
+            for (int t = 0; t < MAX_RETRIES; t++) {
+                sendto(sock, fim, (size_t)flen + 1, 0,
+                       (struct sockaddr *)&cliente, sizeof(cliente));
+                char resp[MAX_MSG];
+                struct sockaddr_in rde;
+                socklen_t rtam = sizeof(rde);
+                ssize_t rn = recvfrom(sock, resp, MAX_MSG - 1, 0,
+                                     (struct sockaddr *)&rde, &rtam);
+                if (rn >= 0) break; /* cliente confirmou o fim de alguma forma */
+            }
+            printf("Envio de '%s' finalizado.\n", arquivo);
+        }
+
+        definir_timeout_recv(sock, 0); /* volta a bloquear esperando o próximo REQ */
+        printf("Aguardando requisição...\n");
+    }
+
+    close(sock);
+    return 0;
 }
